@@ -146,7 +146,7 @@ Create a free MongoDB Atlas cluster and copy your connection string (`mongodb+sr
 ### 2. Backend on Render
 - Connect this repository to **Render** as a **Web Service** (or use `render.yaml` Blueprint):
   - **Build Command**: `pip install -r backend/requirements.txt`
-  - **Start Command**: `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`
+  - **Start Command**: `python -m uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`
   - **Environment Variables**:
     - `MONGODB_URI` = your MongoDB Atlas URI
     - `MONGODB_DB_NAME` = `college_timetable`
