@@ -11,16 +11,17 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-if __name__ == "__main__":
+if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    __package__ = "backend.app.seed"
 
-from backend.app.auth import ensure_demo_admin_user
-from backend.app.database import ensure_indexes, get_sync_db
-from backend.app.engine.context import load_scheduling_context
-from backend.app.engine.feasibility import check_feasibility
-from backend.app.engine.solver import solve_timetable
-from backend.app.models.common import DAYS_OF_WEEK, new_id, parse_time_to_minutes
-from backend.app.models.schedule_config import BreakConfig, build_period_slots
+from ..auth import ensure_demo_admin_user
+from ..database import ensure_indexes, get_sync_db
+from ..engine.context import load_scheduling_context
+from ..engine.feasibility import check_feasibility
+from ..engine.solver import solve_timetable
+from ..models.common import DAYS_OF_WEEK, new_id, parse_time_to_minutes
+from ..models.schedule_config import BreakConfig, build_period_slots
 
 logger = logging.getLogger("timetable.seed")
 
