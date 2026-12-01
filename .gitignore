@@ -1,0 +1,25 @@
+# Environment & secrets
+.env
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Node / Frontend / E2E
+node_modules/
+frontend/dist/
+frontend/.vite/
+e2e/test-results/
+e2e/playwright-report/
+e2e/blob-report/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
