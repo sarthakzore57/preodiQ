@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
+from pymongo import UpdateOne
 
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -388,13 +389,14 @@ def seed_demo_data(reset: bool = False, generate_timetable: bool = True) -> Dict
             },
         )
 
+    pending_allocs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+
     def _alloc(div_code: str, subj_code: str, cat: str, teacher_codes: List[str], batch_idx: int = None):
         div_doc = divisions[div_code]
         subj_doc = subjects[subj_code]
         bid = str(batches[div_code][batch_idx]["_id"]) if batch_idx is not None else None
         t_ids = [str(teachers[tc]["_id"]) for tc in teacher_codes]
-        _upsert(
-            db.subject_allocations,
+        pending_allocs.append((
             {
                 "subject_id": str(subj_doc["_id"]),
                 "division_id": str(div_doc["_id"]),
@@ -413,7 +415,7 @@ def seed_demo_data(reset: bool = False, generate_timetable: bool = True) -> Dict
                 "duration_periods": None,
                 "is_joint_teaching": len(t_ids) > 1,
             },
-        )
+        ))
 
     # --- FY Allocations (Morning) ---
     # Shared teachers across FY-A/B/C + different teachers for different divisions
@@ -524,6 +526,15 @@ def seed_demo_data(reset: bool = False, generate_timetable: bool = True) -> Dict
             _alloc(dcode, "BE-DL", "practical", [t_dl[b_i]], batch_idx=b_i)
             _alloc(dcode, "BE-BDA", "practical", [t_bda[b_i]], batch_idx=b_i)
             _alloc(dcode, "BE-MP", "practical", [t_mp[b_i]], batch_idx=b_i)
+
+    if pending_allocs:
+        if reset:
+            db.subject_allocations.insert_many([{"_id": new_id(), **body} for _f, body in pending_allocs])
+        else:
+            db.subject_allocations.bulk_write([
+                UpdateOne(filt, {"$set": body, "$setOnInsert": {"_id": new_id()}}, upsert=True)
+                for filt, body in pending_allocs
+            ])
 
     # 8. Electives (Synchronized across divisions!)
     _upsert(

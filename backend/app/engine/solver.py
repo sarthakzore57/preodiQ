@@ -1,5 +1,6 @@
 from collections import defaultdict
 from dataclasses import dataclass
+import os
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 from ortools.sat.python import cp_model
@@ -691,11 +692,13 @@ def solve_timetable(
         cp_model.MODEL_INVALID: "MODEL_INVALID",
     }
 
+    workers = min(4, os.cpu_count() or 2)
+
     # Stage 1: Fast feasibility solve with probing disabled
     stage1 = _build_cp_model(tasks, task_candidates, context, include_soft_objectives=False)
     s1_solver = cp_model.CpSolver()
     s1_solver.parameters.max_time_in_seconds = float(max(25.0, time_limit_seconds * 0.75))
-    s1_solver.parameters.num_search_workers = 8
+    s1_solver.parameters.num_search_workers = workers
     s1_solver.parameters.cp_model_probing_level = 0
     s1_solver.parameters.random_seed = 42
     s1_status = s1_solver.Solve(stage1["model"])
@@ -737,7 +740,7 @@ def solve_timetable(
     remaining_budget = max(5.0, min(10.0, float(time_limit_seconds) - (time.perf_counter() - t0)))
     s2_solver = cp_model.CpSolver()
     s2_solver.parameters.max_time_in_seconds = remaining_budget
-    s2_solver.parameters.num_search_workers = 8
+    s2_solver.parameters.num_search_workers = workers
     s2_solver.parameters.cp_model_probing_level = 0
     s2_solver.parameters.random_seed = 42
     s2_status = s2_solver.Solve(stage2["model"])

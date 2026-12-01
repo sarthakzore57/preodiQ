@@ -63,7 +63,11 @@ export default function DashboardPage() {
   const handleSeedDemo = async () => {
     setSeeding(true);
     try {
-      await api.post('/demo/seed?reset=true&generate_timetable=true');
+      await api.post('/demo/seed?reset=true&generate_timetable=false');
+      await api.post('/timetable/generate', {
+        name: 'AI & DS Department Demo Timetable',
+        time_limit_seconds: 45,
+      });
       addToast('AI & DS demo data seeded and department timetable generated!', 'success');
       await loadData();
     } catch (err) {

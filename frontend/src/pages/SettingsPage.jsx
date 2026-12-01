@@ -12,7 +12,11 @@ export default function SettingsPage() {
   const handleReseed = async () => {
     setSeeding(true);
     try {
-      await api.post('/demo/seed?reset=true&generate_timetable=true');
+      await api.post('/demo/seed?reset=true&generate_timetable=false');
+      await api.post('/timetable/generate', {
+        name: 'AI & DS Department Demo Timetable',
+        time_limit_seconds: 45,
+      });
       addToast('Demo database reset, seeded, and timetable generated!', 'success');
     } catch (err) {
       addToast(extractErrorMessage(err), 'error');
