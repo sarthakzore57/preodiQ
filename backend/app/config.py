@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     BACKEND_PORT: int = 8000
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    DEFAULT_SOLVER_TIME_LIMIT_SECONDS: int = 30
+    DEFAULT_SOLVER_TIME_LIMIT_SECONDS: int = 60
 
     @property
     def cors_origins_list(self) -> List[str]:

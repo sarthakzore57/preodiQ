@@ -66,7 +66,7 @@ export default function DashboardPage() {
       await api.post('/demo/seed?reset=true&generate_timetable=false');
       await api.post('/timetable/generate', {
         name: 'AI & DS Department Demo Timetable',
-        time_limit_seconds: 45,
+        time_limit_seconds: 60,
       });
       addToast('AI & DS demo data seeded and department timetable generated!', 'success');
       await loadData();

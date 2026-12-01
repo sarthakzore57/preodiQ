@@ -648,7 +648,7 @@ def seed_demo_data(reset: bool = False, generate_timetable: bool = True) -> Dict
         if not feas.is_feasible:
             raise RuntimeError(f"Demo dataset feasibility failed: {feas.errors}")
 
-        result = solve_timetable(ctx, time_limit_seconds=45)
+        result = solve_timetable(ctx, time_limit_seconds=60)
         if result["solver_status"] not in ("OPTIMAL", "FEASIBLE") or not result["validation"]["is_valid"]:
             raise RuntimeError(f"Demo timetable generation failed: {result.get('issues')}")
 

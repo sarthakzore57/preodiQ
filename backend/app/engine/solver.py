@@ -616,9 +616,178 @@ def _build_cp_model(
     }
 
 
+def _solve_stage1_decomposed(
+    tasks: List[SessionTask],
+    task_candidates: List[List[Tuple[CandidateSlot, Dict[str, Any], str]]],
+    context: Dict[str, Any],
+    time_budget: float,
+    workers: int,
+) -> Optional[List[int]]:
+    """
+    Fast decomposed Stage 1:
+      1A) Solve slot assignment using room-group capacity bounds (~5x fewer variables).
+      1B) Solve exact room assignment given fixed slots (~0.02s).
+    Returns list of chosen candidate indices into task_candidates, or None to trigger joint fallback.
+    """
+    divs = {str(d.get("id") or d.get("_id")): d for d in context.get("divisions", [])}
+    batches = {str(b.get("id") or b.get("_id")): b for b in context.get("batches", [])}
+    teachers = {str(t.get("id") or t.get("_id")): t for t in context.get("teachers", [])}
+    shifts = context.get("shifts", [])
+    config = context.get("constraints", {})
+    checkpoints_by_day = collect_time_checkpoints(shifts)
+
+    # --- Stage 1A: Slot assignment ---
+    m1a = cp_model.CpModel()
+    slot_groups_by_task: List[List[Tuple[CandidateSlot, List[Tuple[int, str]]]]] = []
+    sv_by_task: List[List[cp_model.IntVar]] = []
+
+    t_ck: Dict[Tuple[str, str, int], List[cp_model.IntVar]] = defaultdict(list)
+    d_ck: Dict[Tuple[str, str, int], List[cp_model.IntVar]] = defaultdict(list)
+    b_ck: Dict[Tuple[str, str, str, int], List[cp_model.IntVar]] = defaultdict(list)
+    rset_ck: Dict[Tuple[frozenset, str, int], List[cp_model.IntVar]] = defaultdict(list)
+    td: Dict[Tuple[str, str], List[Tuple[int, cp_model.IntVar]]] = defaultdict(list)
+    tsdp: Dict[Tuple[str, str, str, int], List[cp_model.IntVar]] = defaultdict(list)
+    el: Dict[Tuple[str, int, int, str, int], List[cp_model.IntVar]] = defaultdict(list)
+
+    for task, cands in zip(tasks, task_candidates):
+        by_slot: Dict[Tuple[str, str, int], Tuple[CandidateSlot, List[Tuple[int, str]]]] = {}
+        for c_idx, (sl, r_dict, _rk) in enumerate(cands):
+            rid = str(r_dict.get("id") or r_dict.get("_id"))
+            key = (sl.shift_id, sl.day, sl.start_period)
+            if key not in by_slot:
+                by_slot[key] = (sl, [])
+            by_slot[key][1].append((c_idx, rid))
+
+        groups = list(by_slot.values())
+        slot_groups_by_task.append(groups)
+        svs: List[cp_model.IntVar] = []
+        for s_idx, (sl, pairs) in enumerate(groups):
+            sv = m1a.NewBoolVar(f"sa_{task.task_idx}_{s_idx}")
+            svs.append(sv)
+            rids = frozenset(rid for _, rid in pairs)
+            for cm in checkpoints_by_day.get(sl.day, []):
+                if sl.start_min <= cm < sl.end_min:
+                    for tid in task.teacher_ids:
+                        t_ck[(tid, sl.day, cm)].append(sv)
+                    if task.session_type == "elective" and task.elective_sync:
+                        if task.elective_option_idx == 0:
+                            for edid in task.elective_division_ids:
+                                d_ck[(edid, sl.day, cm)].append(sv)
+                    elif task.batch_id:
+                        b_ck[(task.division_id, task.batch_id, sl.day, cm)].append(sv)
+                    else:
+                        d_ck[(task.division_id, sl.day, cm)].append(sv)
+                    rset_ck[(rids, sl.day, cm)].append(sv)
+            for tid in task.teacher_ids:
+                td[(tid, sl.day)].append((task.duration_periods, sv))
+                for p in sl.occupied_periods:
+                    tsdp[(tid, sl.shift_id, sl.day, p)].append(sv)
+            if task.session_type == "elective" and task.elective_sync:
+                el[(task.elective_group_id or "", task.elective_occurrence or 0, task.elective_option_idx or 0, sl.day, sl.start_period)].append(sv)
+        m1a.AddExactlyOne(svs)
+        sv_by_task.append(svs)
+
+    for vs in t_ck.values():
+        if len(vs) > 1:
+            m1a.AddAtMostOne(vs)
+
+    div_batches_map: Dict[str, List[str]] = defaultdict(list)
+    for b in batches.values():
+        div_batches_map[b["division_id"]].append(str(b.get("id") or b.get("_id")))
+    for did in divs:
+        batch_ids = div_batches_map.get(did, [])
+        for dy, cs in checkpoints_by_day.items():
+            for cm in cs:
+                fv = d_ck.get((did, dy, cm), [])
+                if not batch_ids:
+                    if len(fv) > 1:
+                        m1a.AddAtMostOne(fv)
+                else:
+                    for bid in batch_ids:
+                        cb = fv + b_ck.get((did, bid, dy, cm), [])
+                        if len(cb) > 1:
+                            m1a.AddAtMostOne(cb)
+
+    for (rids, _dy, _cm), vs in rset_ck.items():
+        if len(vs) > len(rids):
+            m1a.Add(sum(vs) <= len(rids))
+
+    for (tid, _dy), terms in td.items():
+        m1a.Add(sum(d * v for d, v in terms) <= teachers[tid].get("max_sessions_per_day", 4))
+
+    for tid, tc in teachers.items():
+        mc = int(tc.get("max_consecutive_sessions", 2))
+        for sh in shifts:
+            sh_id = str(sh.get("id") or sh.get("_id"))
+            ps = sorted(get_shift_teaching_periods(sh).keys())
+            if len(ps) <= mc:
+                continue
+            for dy in sh.get("working_days", DAYS_OF_WEEK):
+                for i in range(len(ps) - mc):
+                    w = [v for p in ps[i : i + mc + 1] for v in tsdp.get((tid, sh_id, dy, p), [])]
+                    if len(w) > mc:
+                        m1a.Add(sum(w) <= mc)
+
+    if config.get("enforce_elective_sync", True):
+        ek: Dict[Tuple[str, int], Set[int]] = defaultdict(set)
+        es: Dict[Tuple[str, int], Set[Tuple[str, int]]] = defaultdict(set)
+        for g, o, oi, dy, sp in el:
+            ek[(g, o)].add(oi)
+            es[(g, o)].add((dy, sp))
+        for (g, o), ois in ek.items():
+            if len(ois) <= 1:
+                continue
+            so = sorted(ois)
+            for dy, sp in es[(g, o)]:
+                base = sum(el.get((g, o, so[0], dy, sp), []))
+                for oo in so[1:]:
+                    m1a.Add(base == sum(el.get((g, o, oo, dy, sp), [])))
+
+    s1a = cp_model.CpSolver()
+    s1a.parameters.max_time_in_seconds = time_budget
+    s1a.parameters.num_search_workers = workers
+    s1a.parameters.cp_model_probing_level = 0
+    s1a.parameters.random_seed = 42
+    if s1a.Solve(m1a) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+
+    # --- Stage 1B: Exact room matching given fixed slots ---
+    m1b = cp_model.CpModel()
+    rv_by_task: List[List[Tuple[int, cp_model.IntVar]]] = []
+    room_ck: Dict[Tuple[str, str, int], List[cp_model.IntVar]] = defaultdict(list)
+    for t_idx, (groups, svs) in enumerate(zip(slot_groups_by_task, sv_by_task)):
+        s_idx = next(i for i, sv in enumerate(svs) if s1a.Value(sv) == 1)
+        sl, pairs = groups[s_idx]
+        rvs: List[Tuple[int, cp_model.IntVar]] = []
+        for c_idx, rid in pairs:
+            rv = m1b.NewBoolVar(f"rb_{t_idx}_{c_idx}")
+            rvs.append((c_idx, rv))
+            for cm in checkpoints_by_day.get(sl.day, []):
+                if sl.start_min <= cm < sl.end_min:
+                    room_ck[(rid, sl.day, cm)].append(rv)
+        m1b.AddExactlyOne([rv for _, rv in rvs])
+        rv_by_task.append(rvs)
+
+    for vs in room_ck.values():
+        if len(vs) > 1:
+            m1b.AddAtMostOne(vs)
+
+    s1b = cp_model.CpSolver()
+    s1b.parameters.max_time_in_seconds = 10.0
+    s1b.parameters.num_search_workers = 1
+    if s1b.Solve(m1b) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+
+    chosen: List[int] = []
+    for rvs in rv_by_task:
+        picked_c = next(c_idx for c_idx, rv in rvs if s1b.Value(rv) == 1)
+        chosen.append(picked_c)
+    return chosen
+
+
 def solve_timetable(
     context: Dict[str, Any],
-    time_limit_seconds: int = 30,
+    time_limit_seconds: int = 60,
     locked_sessions: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
@@ -692,47 +861,54 @@ def solve_timetable(
         cp_model.MODEL_INVALID: "MODEL_INVALID",
     }
 
-    workers = min(4, os.cpu_count() or 2)
+    workers = 1 if os.environ.get("RENDER") else min(4, os.cpu_count() or 2)
 
-    # Stage 1: Fast feasibility solve with probing disabled
-    stage1 = _build_cp_model(tasks, task_candidates, context, include_soft_objectives=False)
-    s1_solver = cp_model.CpSolver()
-    s1_solver.parameters.max_time_in_seconds = float(max(25.0, time_limit_seconds * 0.75))
-    s1_solver.parameters.num_search_workers = workers
-    s1_solver.parameters.cp_model_probing_level = 0
-    s1_solver.parameters.random_seed = 42
-    s1_status = s1_solver.Solve(stage1["model"])
+    # Stage 1: Try fast decomposed Slot-First + Room-Match, falling back to joint Stage 1 if needed
+    s1_budget = float(max(25.0, time_limit_seconds * 0.75))
+    chosen_from_s1 = _solve_stage1_decomposed(tasks, task_candidates, context, s1_budget, workers)
+    s1_solver = None
+    stage1 = None
+    s1_status = cp_model.FEASIBLE if chosen_from_s1 is not None else cp_model.UNKNOWN
 
-    if s1_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        solve_elapsed = round(time.perf_counter() - t0, 3)
-        solver_status = status_map.get(s1_status, "UNKNOWN")
-        return {
-            "solver_status": solver_status,
-            "sessions": [],
-            "unscheduled_count": len(tasks),
-            "optimization_score": 0.0,
-            "quality_indicators": {},
-            "solve_time_seconds": solve_elapsed,
-            "feasibility": feasibility.model_dump(),
-            "issues": [
-                ConflictIssue(
-                    conflict_type="solver_infeasible",
-                    explanation=f"OR-Tools CP-SAT solver returned status '{solver_status}'. Global constraints across teachers, rooms, batches, shifts, or locked sessions could not be satisfied simultaneously.",
-                    suggested_correction="Review teacher availability restrictions, shared resources across shifts, or unlock conflicting locked sessions.",
-                ).model_dump()
-            ],
-            "validation": None,
-        }
+    if chosen_from_s1 is None:
+        stage1 = _build_cp_model(tasks, task_candidates, context, include_soft_objectives=False)
+        s1_solver = cp_model.CpSolver()
+        s1_solver.parameters.max_time_in_seconds = max(10.0, s1_budget - (time.perf_counter() - t0))
+        s1_solver.parameters.num_search_workers = workers
+        s1_solver.parameters.cp_model_probing_level = 0
+        s1_solver.parameters.random_seed = 42
+        s1_status = s1_solver.Solve(stage1["model"])
 
-    chosen_from_s1: List[int] = []
-    for t_idx in range(len(tasks)):
-        picked = next(
-            i for i, v in enumerate(stage1["vars_by_task"][t_idx]) if s1_solver.Value(v) == 1
-        )
-        chosen_from_s1.append(picked)
+        if s1_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            solve_elapsed = round(time.perf_counter() - t0, 3)
+            solver_status = status_map.get(s1_status, "UNKNOWN")
+            return {
+                "solver_status": solver_status,
+                "sessions": [],
+                "unscheduled_count": len(tasks),
+                "optimization_score": 0.0,
+                "quality_indicators": {},
+                "solve_time_seconds": solve_elapsed,
+                "feasibility": feasibility.model_dump(),
+                "issues": [
+                    ConflictIssue(
+                        conflict_type="solver_infeasible",
+                        explanation=f"OR-Tools CP-SAT solver returned status '{solver_status}'. Global constraints across teachers, rooms, batches, shifts, or locked sessions could not be satisfied simultaneously.",
+                        suggested_correction="Review teacher availability restrictions, shared resources across shifts, or unlock conflicting locked sessions.",
+                    ).model_dump()
+                ],
+                "validation": None,
+            }
+
+        chosen_from_s1 = []
+        for t_idx in range(len(tasks)):
+            picked = next(
+                i for i, v in enumerate(stage1["vars_by_task"][t_idx]) if s1_solver.Value(v) == 1
+            )
+            chosen_from_s1.append(picked)
 
     # Stage 2: Warm-started soft-constraint optimization
-    stage2 = _build_factorized = _build_cp_model(tasks, task_candidates, context, include_soft_objectives=True)
+    stage2 = _build_cp_model(tasks, task_candidates, context, include_soft_objectives=True)
     for t_idx, picked_c in enumerate(chosen_from_s1):
         for c_idx, var in enumerate(stage2["vars_by_task"][t_idx]):
             stage2["model"].AddHint(var, 1 if c_idx == picked_c else 0)
@@ -746,20 +922,16 @@ def solve_timetable(
     s2_status = s2_solver.Solve(stage2["model"])
 
     use_stage2 = s2_status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-    active_solver = s2_solver if use_stage2 else s1_solver
-    active_vars = stage2["vars_by_task"] if use_stage2 else stage1["vars_by_task"]
     solver_status = status_map.get(s2_status if use_stage2 else s1_status, "FEASIBLE")
     solve_elapsed = round(time.perf_counter() - t0, 3)
 
     generated_sessions: List[Dict[str, Any]] = []
     for t_idx, task in enumerate(tasks):
-        chosen_cand = None
-        for c_idx, cand in enumerate(task_candidates[t_idx]):
-            if active_solver.Value(active_vars[t_idx][c_idx]) == 1:
-                chosen_cand = cand
-                break
-        if not chosen_cand:
-            continue
+        if use_stage2:
+            c_idx = next(i for i, v in enumerate(stage2["vars_by_task"][t_idx]) if s2_solver.Value(v) == 1)
+        else:
+            c_idx = chosen_from_s1[t_idx]
+        chosen_cand = task_candidates[t_idx][c_idx]
         slot_obj, r_dict, r_kind = chosen_cand
         rid = str(r_dict.get("id") or r_dict.get("_id"))
         subj = subjects.get(task.subject_id, {})
@@ -802,9 +974,9 @@ def solve_timetable(
     validation = validate_timetable(generated_sessions, context, locked_baseline=locked_sessions)
 
     if use_stage2:
-        penalty_val = active_solver.Value(stage2["total_penalty_expr"]) if stage2["penalties"] else 0
-        pref_hits = sum(active_solver.Value(v) for v in stage2["preferred_vars"]) if stage2["preferred_vars"] else 0
-        spread_excess_total = sum(active_solver.Value(ev) for ev in stage2["spread_excess_vars"])
+        penalty_val = s2_solver.Value(stage2["total_penalty_expr"]) if stage2["penalties"] else 0
+        pref_hits = sum(s2_solver.Value(v) for v in stage2["preferred_vars"]) if stage2["preferred_vars"] else 0
+        spread_excess_total = sum(s2_solver.Value(ev) for ev in stage2["spread_excess_vars"])
         max_pen = stage2["max_possible_penalty"]
     else:
         penalty_val = 0
