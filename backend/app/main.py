@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from .auth import ensure_demo_admin_user
 from .config import get_settings
 from .database import close_db_clients, ensure_indexes
@@ -68,6 +69,14 @@ def create_app() -> FastAPI:
     app.include_router(timetable.router)
     app.include_router(exports.router)
     app.include_router(demo.router)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Server error: {type(exc).__name__}: {exc}"},
+        )
 
     @app.get("/api/health")
     def health():
