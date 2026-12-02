@@ -72,3 +72,16 @@ def test_full_api_workflow_edit_conflict_lock_and_exports(client, auth_headers):
     assert r_xlsx.status_code == 200
     wb = openpyxl.load_workbook(BytesIO(r_xlsx.content))
     assert len(wb.sheetnames) == 10
+
+
+def test_vercel_preview_cors_allowed(client):
+    preview_origin = "https://preodi-bhltgflr6-sarthakzore237-1949s-projects.vercel.app"
+    res = client.options(
+        "/api/health",
+        headers={
+            "Origin": preview_origin,
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert res.status_code == 200
+    assert res.headers.get("access-control-allow-origin") == preview_origin
