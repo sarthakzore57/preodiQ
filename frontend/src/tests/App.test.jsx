@@ -8,9 +8,10 @@ import { AuthProvider } from '../context/AuthContext';
 import { ToastProvider } from '../components/Toast';
 
 vi.mock('../api/client', () => ({
+  API_BASE_URL: 'http://localhost:8000/api',
   default: {
     post: vi.fn(),
-    get: vi.fn(),
+    get: vi.fn().mockResolvedValue({ data: { status: 'ok' } }),
     put: vi.fn(),
     delete: vi.fn(),
     interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } },

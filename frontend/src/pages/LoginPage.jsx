@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { GraduationCap, Lock, Mail, AlertCircle, Loader2, ShieldCheck, Cpu, CalendarCheck2 } from 'lucide-react';
+import { GraduationCap, Lock, Mail, AlertCircle, Loader2, ShieldCheck, Cpu, CalendarCheck2, Wifi, WifiOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { extractErrorMessage } from '../api/client';
+import api, { API_BASE_URL, extractErrorMessage } from '../api/client';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -11,6 +11,25 @@ export default function LoginPage() {
   const [password, setPassword] = useState('Admin@123');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [serverStatus, setServerStatus] = useState({ state: 'checking', text: `Checking backend (${API_BASE_URL})...` });
+
+  const checkBackend = async () => {
+    setServerStatus({ state: 'checking', text: `Connecting to ${API_BASE_URL}...` });
+    try {
+      const res = await api.get('/health', { timeout: 65000 });
+      if (res.data?.status === 'ok') {
+        setServerStatus({ state: 'online', text: `Connected to ${API_BASE_URL}` });
+      } else {
+        setServerStatus({ state: 'error', text: `Unexpected response from ${API_BASE_URL}` });
+      }
+    } catch (err) {
+      setServerStatus({ state: 'error', text: extractErrorMessage(err, `Failed to reach ${API_BASE_URL}`) });
+    }
+  };
+
+  useEffect(() => {
+    checkBackend();
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -28,7 +47,6 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-navy-900 to-blue-950 flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Subtle decorative glow */}
       <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/20 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none" />
 
@@ -87,12 +105,35 @@ export default function LoginPage() {
           </div>
 
           <h2 className="text-xl font-bold text-slate-900 mb-1">Administrator Sign In</h2>
-          <p className="text-sm text-slate-500 mb-6">Enter your administrator credentials to access the scheduling console.</p>
+          <p className="text-sm text-slate-500 mb-4">Enter your administrator credentials to access the scheduling console.</p>
+
+          {/* Live Backend Connectivity Diagnostic Banner */}
+          <div
+            className={`mb-4 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+              serverStatus.state === 'online'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : serverStatus.state === 'checking'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {serverStatus.state === 'online' && <Wifi className="w-3.5 h-3.5 shrink-0 text-emerald-600" />}
+              {serverStatus.state === 'checking' && <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-amber-600" />}
+              {serverStatus.state === 'error' && <WifiOff className="w-3.5 h-3.5 shrink-0 text-rose-600" />}
+              <span className="break-words">{serverStatus.text}</span>
+            </div>
+            {serverStatus.state === 'error' && (
+              <button type="button" onClick={checkBackend} className="underline font-semibold shrink-0">
+                Retry
+              </button>
+            )}
+          </div>
 
           {error && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm flex items-center gap-2 animate-fadeIn">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+            <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2 animate-fadeIn">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="break-words">{error}</span>
             </div>
           )}
 
